@@ -4,9 +4,6 @@ package com.promptvideo.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -22,14 +19,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
 
 private val Bg = Color(0xFF10131B)
 private val Panel = Color(0xFF1D2330)
@@ -37,12 +32,13 @@ private val Accent = Color(0xFFF97316)
 private val Muted = Color(0xFFA1A1AA)
 private val White = Color(0xFFF8FAFC)
 
-private const val SERVER_URL = "https://promptvideoandroid.onrender.com"
-private val executor = Executors.newSingleThreadExecutor()
+private const val SERVER_URL =
+    "https://promptvideoandroid.onrender.com"
+
+private const val API_KEY =
+    "GUVENLI_ISTEMCI_KIMLIGI_BURAYA"
 
 class MainActivity : ComponentActivity() {
-
-    private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,30 +55,15 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 PromptVideoScreen(
-                    onCreateVideo = { prompt, style, duration, apiKey, update ->
-                        createVideo(
-                            prompt,
-                            style,
-                            duration,
-                            apiKey,
-                            update
-                        )
+                    onCreateVideo = { prompt, style, duration, update ->
+                        createVideo(prompt, style, duration, update)
                     },
                     onOpenVideo = { videoUrl ->
-                        try {
-                            startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse(videoUrl)
-                                )
-                            )
-                        } catch (e: Exception) {
-                            Toast.makeText(
-                                this,
-                                "Video bağlantısı açılamadı.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
+                        val intent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(videoUrl)
+                        )
+                        startActivity(intent)
                     }
                 )
             }
@@ -93,26 +74,32 @@ class MainActivity : ComponentActivity() {
         prompt: String,
         style: String,
         duration: Int,
-        apiKey: String,
         update: (String, String?) -> Unit
     ) {
-        update("Video isteği gönderiliyor...", null)
-
-        executor.execute {
+        Thread {
             try {
-                val connection = URL("$SERVER_URL/v1/videos")
-                    .openConnection() as HttpURLConnection
+                update("Sunucuya bağlanılıyor...", null)
+
+                val connection = URL(
+                    "$SERVER_URL/v1/videos"
+                ).openConnection() as HttpURLConnection
 
                 connection.requestMethod = "POST"
-                connection.connectTimeout = 30000
+                connection.connectTimeout = 60000
                 connection.readTimeout = 60000
                 connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.setRequestProperty("x-api-key", apiKey)
+                connection.setRequestProperty(
+                    "Content-Type",
+                    "application/json"
+                )
+                connection.setRequestProperty(
+                    "x-api-key",
+                    API_KEY
+                )
 
                 val body = JSONObject().apply {
                     put("prompt", prompt)
-                    put("style", style.uppercase())
+                    put("style", style)
                     put("durationSeconds", duration)
                     put("aspectRatio", "9:16")
                     put("provider", "FREE")
@@ -123,12 +110,17 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val responseCode = connection.responseCode
-                val responseText = if (responseCode in 200..299) {
-                    connection.inputStream.bufferedReader().use { it.readText() }
-                } else {
-                    connection.errorStream?.bufferedReader()?.use { it.readText() }
-                        ?: "Sunucu hatası: $responseCode"
-                }
+
+                val responseText =
+                    if (responseCode in 200..299) {
+                        connection.inputStream.bufferedReader().use {
+                            it.readText()
+                        }
+                    } else {
+                        connection.errorStream?.bufferedReader()?.use {
+                            it.readText()
+                        } ?: "Sunucu hatası: $responseCode"
+                    }
 
                 connection.disconnect()
 
@@ -139,120 +131,99 @@ class MainActivity : ComponentActivity() {
                 val response = JSONObject(responseText)
                 val jobId = response.getString("jobId")
 
-                handler.post {
-                    update("Video oluşturuluyor... Lütfen bekle.", null)
-                }
+                update("Video oluşturuluyor... Lütfen bekle.", null)
 
-                checkVideoStatus(jobId, apiKey, update)
-
-            } catch (e: Exception) {
-                handler.post {
-                    update(
-                        "Hata: ${e.message ?: "Bağlantı kurulamadı."}",
-                        null
-                    )
-                }
-            }
-        }
-    }
-
-    private fun checkVideoStatus(
-        jobId: String,
-        apiKey: String,
-        update: (String, String?) -> Unit
-    ) {
-        executor.execute {
-            try {
                 var attempts = 0
-                var finished = false
 
-                while (!finished && attempts < 120) {
-                    Thread.sleep(5000)
+                while (attempts < 60) {
+                    Thread.sleep(4000)
                     attempts++
 
-                    val connection = URL("$SERVER_URL/v1/videos/$jobId")
-                        .openConnection() as HttpURLConnection
+                    val statusConnection = URL(
+                        "$SERVER_URL/v1/videos/$jobId"
+                    ).openConnection() as HttpURLConnection
 
-                    connection.requestMethod = "GET"
-                    connection.connectTimeout = 30000
-                    connection.readTimeout = 60000
-                    connection.setRequestProperty("x-api-key", apiKey)
+                    statusConnection.requestMethod = "GET"
+                    statusConnection.connectTimeout = 30000
+                    statusConnection.readTimeout = 30000
+                    statusConnection.setRequestProperty(
+                        "x-api-key",
+                        API_KEY
+                    )
 
-                    val responseCode = connection.responseCode
-                    val responseText = if (responseCode in 200..299) {
-                        connection.inputStream.bufferedReader().use {
-                            it.readText()
+                    val statusCode = statusConnection.responseCode
+
+                    val statusText =
+                        if (statusCode in 200..299) {
+                            statusConnection.inputStream.bufferedReader().use {
+                                it.readText()
+                            }
+                        } else {
+                            statusConnection.errorStream?.bufferedReader()?.use {
+                                it.readText()
+                            } ?: "Durum kontrol hatası: $statusCode"
                         }
-                    } else {
-                        connection.errorStream?.bufferedReader()?.use {
-                            it.readText()
-                        } ?: "Sunucu hatası: $responseCode"
+
+                    statusConnection.disconnect()
+
+                    if (statusCode !in 200..299) {
+                        throw Exception(statusText)
                     }
 
-                    connection.disconnect()
+                    val result = JSONObject(statusText)
+                    val status = result.optString("status")
 
-                    if (responseCode !in 200..299) {
-                        throw Exception(responseText)
-                    }
-
-                    val response = JSONObject(responseText)
-                    val status = response.optString("status", "PROCESSING")
-                    val progress = response.optInt("progress", 0)
-
-                    when (status.uppercase()) {
+                    when (status) {
                         "COMPLETED" -> {
-                            val videoUrl = response.optString("videoUrl", "")
+                            val videoUrl =
+                                result.optString("videoUrl")
 
-                            if (videoUrl.isNotBlank() && videoUrl != "null") {
-                                finished = true
-                                handler.post {
-                                    update("Video hazır! İzlemek için aşağıya dokun.", videoUrl)
-                                }
+                            if (videoUrl.isNotBlank() &&
+                                videoUrl != "null"
+                            ) {
+                                update(
+                                    "Video hazır! Aşağıdaki butona dokun.",
+                                    videoUrl
+                                )
+                                return@Thread
                             } else {
-                                throw Exception("Video tamamlandı ancak bağlantı bulunamadı.")
+                                throw Exception(
+                                    "Video tamamlandı ancak bağlantı alınamadı."
+                                )
                             }
                         }
 
                         "FAILED" -> {
-                            finished = true
-                            val error = response.optString(
-                                "errorMessage",
-                                "Video oluşturulamadı."
+                            throw Exception(
+                                result.optString(
+                                    "errorMessage",
+                                    "Video oluşturulamadı."
+                                )
                             )
-                            handler.post {
-                                update("Video oluşturulamadı: $error", null)
-                            }
                         }
 
                         else -> {
-                            handler.post {
-                                update(
-                                    "Video hazırlanıyor... %$progress",
-                                    null
-                                )
-                            }
+                            update(
+                                "Video hazırlanıyor... (%${
+                                    result.optInt("progress", 0)
+                                })",
+                                null
+                            )
                         }
                     }
                 }
 
-                if (!finished) {
-                    handler.post {
-                        update(
-                            "İşlem uzun sürdü. Daha sonra tekrar kontrol edebilirsin.",
-                            null
-                        )
-                    }
-                }
+                throw Exception(
+                    "İşlem zaman aşımına uğradı. Daha sonra tekrar kontrol et."
+                )
 
-            } catch (e: Exception) {
-                handler.post {
-                    update(
-                        "Kontrol hatası: ${e.message ?: "Bilinmeyen hata"}",
-                        null
-                    )
-                }
+            } catch (error: Exception) {
+                update(
+                    "Hata: ${error.message ?: "Bilinmeyen hata"}",
+                    null
+                )
             }
-        }
+        }.start()
     }
 }
 
@@ -262,7 +233,6 @@ private fun PromptVideoScreen(
         String,
         String,
         Int,
-        String,
         (String, String?) -> Unit
     ) -> Unit,
     onOpenVideo: (String) -> Unit
@@ -273,18 +243,31 @@ private fun PromptVideoScreen(
         )
     }
 
-    var apiKey by remember { mutableStateOf("") }
-    var selectedStyle by remember { mutableStateOf("REALISTIC") }
-    var selectedDuration by remember { mutableIntStateOf(5) }
-    var status by remember { mutableStateOf("Video oluşturmaya hazır.") }
-    var videoUrl by remember { mutableStateOf<String?>(null) }
-    var isGenerating by remember { mutableStateOf(false) }
+    var selectedStyle by remember {
+        mutableStateOf("REALISTIC")
+    }
+
+    var selectedDuration by remember {
+        mutableIntStateOf(5)
+    }
+
+    var statusText by remember {
+        mutableStateOf("Hazır. Bir video açıklaması yaz.")
+    }
+
+    var videoUrl by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var isGenerating by remember {
+        mutableStateOf(false)
+    }
 
     val styles = listOf(
-        "REALISTIC",
-        "CINEMATIC",
-        "ANIME",
-        "3D"
+        Triple("Sinematik", "REALISTIC", "🎬"),
+        Triple("Anime", "ANIME", "✨"),
+        Triple("3D", "3D", "🧊"),
+        Triple("Gerçekçi", "REALISTIC", "📷")
     )
 
     Column(
@@ -295,25 +278,31 @@ private fun PromptVideoScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                color = Accent,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.size(48.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(
+                        Accent,
+                        RoundedCornerShape(14.dp)
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        "▶",
-                        color = Color.White,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    "▶",
+                    color = Color.White,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             Spacer(Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
                 Text(
                     "PROMPT VIDEO",
                     color = White,
@@ -328,39 +317,11 @@ private fun PromptVideoScreen(
             }
 
             Text(
-                "9:16",
+                "9:16 Dikey",
                 color = Color(0xFF86EFAC),
-                fontWeight = FontWeight.Bold
+                fontSize = 12.sp
             )
         }
-
-        Text(
-            "Video API anahtarı",
-            color = White,
-            fontWeight = FontWeight.Bold
-        )
-
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Render API anahtarını gir") },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = White,
-                unfocusedTextColor = White,
-                focusedBorderColor = Accent,
-                unfocusedBorderColor = Muted,
-                cursorColor = Accent
-            )
-        )
-
-        Text(
-            "Anahtarını kimseyle paylaşma.",
-            color = Muted,
-            fontSize = 11.sp
-        )
 
         Text(
             "Ne videosu oluşturmak istiyorsun?",
@@ -371,53 +332,76 @@ private fun PromptVideoScreen(
 
         OutlinedTextField(
             value = prompt,
-            onValueChange = { prompt = it },
+            onValueChange = {
+                prompt = it
+                videoUrl = null
+            },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(150.dp),
-            placeholder = { Text("Videonu anlat...") },
+                .height(160.dp),
+            placeholder = {
+                Text(
+                    "Hayalindeki videoyu anlat...",
+                    color = Muted
+                )
+            },
+            shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = Panel,
                 unfocusedContainerColor = Panel,
+                focusedBorderColor = Accent,
+                unfocusedBorderColor = Color(0xFF343B49),
                 focusedTextColor = White,
                 unfocusedTextColor = White,
-                focusedBorderColor = Accent,
-                unfocusedBorderColor = Muted,
                 cursorColor = Accent
-            ),
-            shape = RoundedCornerShape(14.dp)
+            )
         )
 
         Text(
-            "Video stili",
+            "Video stilini seç",
             color = White,
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold
         )
 
         styles.chunked(2).forEach { rowStyles ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                rowStyles.forEach { style ->
-                    val selected = selectedStyle == style
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowStyles.forEach { item ->
+                    val name = item.first
+                    val value = item.second
+                    val emoji = item.third
+                    val selected = selectedStyle == value
 
-                    Surface(
+                    Card(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { selectedStyle = style },
-                        color = if (selected) Color(0xFF3B2A20) else Panel,
-                        shape = RoundedCornerShape(12.dp),
+                            .clickable {
+                                selectedStyle = value
+                            },
+                        colors = CardDefaults.cardColors(
+                            containerColor =
+                                if (selected) Color(0xFF3B2A20)
+                                else Panel
+                        ),
                         border = BorderStroke(
                             1.dp,
-                            if (selected) Accent else Color(0xFF343B49)
-                        )
+                            if (selected) Accent
+                            else Color(0xFF343B49)
+                        ),
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text(
-                            style,
-                            color = White,
-                            textAlign = TextAlign.Center,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(16.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Text(emoji, fontSize = 24.sp)
+                            Text(
+                                name,
+                                color = White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -430,19 +414,23 @@ private fun PromptVideoScreen(
             fontWeight = FontWeight.Bold
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             listOf(5, 10, 15).forEach { seconds ->
-                val selected = selectedDuration == seconds
-
                 Surface(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { selectedDuration = seconds },
-                    color = if (selected) Accent else Panel,
+                        .clickable {
+                            selectedDuration = seconds
+                        },
+                    color = if (selectedDuration == seconds)
+                        Accent else Panel,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (selected) Accent else Color(0xFF343B49)
+                        if (selectedDuration == seconds)
+                            Accent else Color(0xFF343B49)
                     )
                 ) {
                     Text(
@@ -458,42 +446,39 @@ private fun PromptVideoScreen(
 
         Button(
             onClick = {
-                if (apiKey.isBlank()) {
-                    status = "Önce API anahtarını gir."
-                } else if (prompt.isBlank()) {
-                    status = "Lütfen bir video açıklaması yaz."
-                } else {
-                    isGenerating = true
-                    videoUrl = null
+                isGenerating = true
+                videoUrl = null
+                statusText = "İstek gönderiliyor..."
 
-                    onCreateVideo(
-                        prompt,
-                        selectedStyle,
-                        selectedDuration,
-                        apiKey
-                    ) { newStatus, newUrl ->
-                        status = newStatus
-                        videoUrl = newUrl
-                        if (newUrl != null || newStatus.startsWith("Hata:") ||
-                            newStatus.startsWith("Video oluşturulamadı:") ||
-                            newStatus.startsWith("Kontrol hatası:")
-                        ) {
-                            isGenerating = false
-                        }
+                onCreateVideo(
+                    prompt,
+                    selectedStyle,
+                    selectedDuration
+                ) { message, url ->
+                    statusText = message
+                    if (url != null) {
+                        videoUrl = url
+                    }
+                    if (url != null || message.startsWith("Hata:")) {
+                        isGenerating = false
                     }
                 }
             },
-            enabled = !isGenerating,
+            enabled = prompt.isNotBlank() && !isGenerating,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = Accent
             ),
-            shape = RoundedCornerShape(14.dp)
+            shape = RoundedCornerShape(16.dp)
         ) {
             Text(
-                if (isGenerating) "Video hazırlanıyor..." else "▶  Video Oluştur",
+                if (isGenerating)
+                    "Video hazırlanıyor..."
+                else
+                    "▶  Video Oluştur",
+                color = Color.White,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -503,35 +488,36 @@ private fun PromptVideoScreen(
             color = Panel,
             shape = RoundedCornerShape(14.dp)
         ) {
-            Column(
+            Text(
+                statusText,
+                color = White,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                textAlign = TextAlign.Center
+            )
+        }
+
+        if (videoUrl != null) {
+            Button(
+                onClick = {
+                    onOpenVideo(videoUrl!!)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF16834A)
+                )
             ) {
                 Text(
-                    "İşlem durumu",
-                    color = White,
+                    "▶  Videoyu Aç",
+                    color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
-                Text(status, color = Muted)
-
-                if (videoUrl != null) {
-                    Button(
-                        onClick = { onOpenVideo(videoUrl!!) },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF16834A)
-                        )
-                    ) {
-                        Text("▶  Videoyu İzle")
-                    }
-                }
             }
         }
 
         Text(
-            "PROMPT VIDEO • 0.2.0",
+            "PROMPT VIDEO • İlk sürüm 0.2.0",
             color = Muted,
             fontSize = 10.sp,
             textAlign = TextAlign.Center,
