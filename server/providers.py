@@ -1,139 +1,229 @@
 
 import os
-from abc import ABC, abstractmethod
+import uuid
+import shutil
+import asyncio
+from pathlib import Path
 from typing import Any
 
-import httpx
+from gradio_client import Client
 
 
-class BaseVideoProvider(ABC):
-    """Tüm video motorları için ortak bağlantı arayüzü."""
+SPACE_ID = "Lakonik/pi-H3"
+OUTPUT_DIR = Path(__file__).resolve().parent / "generated"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    def __init__(self, prefix: str):
-        self.prefix = prefix
-        self.create_url = os.getenv(f"{prefix}_VIDEO_CREATE_URL", "")
-        self.status_url = os.getenv(f"{prefix}_VIDEO_STATUS_URL", "")
-        self.api_key = os.getenv(f"{prefix}_VIDEO_API_KEY", "")
+# Sunucu yeniden başlatılmadığı sürece devam eden işleri saklar.
+JOBS = {}
+CLIENT = None
 
-    def check_config(self):
-        if not self.create_url or not self.status_url:
-            raise ValueError(
-                f"{self.prefix} video motoru URL ayarları eksik."
-            )
 
-    def headers(self):
-        result = {"Content-Type": "application/json"}
+def get_client():
+    global CLIENT
+    if CLIENT is None:
+        CLIENT = Client(
+            SPACE_ID,
+            hf_token=os.getenv("HF_TOKEN") or None
+        )
+    return CLIENT
 
-        if self.api_key:
-            result["Authorization"] = f"Bearer {self.api_key}"
 
-        return result
+def find_video_file(data: Any):
+    """Gradio yanıtının içinden video dosyasını bulur."""
 
-    @abstractmethod
+    if isinstance(data, dict):
+        for key in ("video", "path", "url", "name"):
+            value = data.get(key)
+            if value:
+                found = find_video_file(value)
+                if found:
+                    return found
+
+        for value in data.values():
+            found = find_video_file(value)
+            if found:
+                return found
+
+    elif isinstance(data, (list, tuple)):
+        for value in data:
+            found = find_video_file(value)
+            if found:
+                return found
+
+    elif isinstance(data, str):
+        if data.startswith("http://") or data.startswith("https://"):
+            return data
+
+        if os.path.isfile(data):
+            return data
+
+    return None
+
+
+def save_video(result):
+    source = find_video_file(result)
+
+    if not source:
+        raise ValueError(
+            f"Video dosyası Gradio yanıtında bulunamadı: {result}"
+        )
+
+    if source.startswith("http://") or source.startswith("https://"):
+        return source
+
+    extension = Path(source).suffix or ".mp4"
+    filename = f"{uuid.uuid4().hex}{extension}"
+    destination = OUTPUT_DIR / filename
+
+    shutil.copy2(source, destination)
+
+    return f"/generated/{filename}"
+
+
+def run_generation(
+    prompt: str,
+    duration_seconds: int,
+    aspect_ratio: str
+):
+    client = get_client()
+
+    job = client.submit(
+        prompt=prompt,
+        seed=0,
+        randomize=True,
+        in_image="",
+        in_last_image="",
+        aspect_ratio=aspect_ratio,
+        megapixels=1.0,
+        duration=float(duration_seconds),
+        steps=2,
+        remove_decoder=True,
+        api_name="/generate"
+    )
+
+    return job
+
+
+class BaseVideoProvider:
     async def create_video(
         self,
         prompt: str,
         style: str,
         duration_seconds: int,
-        aspect_ratio: str,
+        aspect_ratio: str
     ) -> dict:
-        pass
+
+        if not 5 <= duration_seconds <= 15:
+            raise ValueError("Video süresi 5-15 saniye arasında olmalı.")
+
+        final_prompt = f"{prompt}. Visual style: {style}."
+
+        job_id = str(uuid.uuid4())
+
+        job = await asyncio.to_thread(
+            run_generation,
+            final_prompt,
+            duration_seconds,
+            aspect_ratio
+        )
+
+        JOBS[job_id] = {
+            "job": job,
+            "status": "PROCESSING",
+            "videoUrl": None,
+            "errorMessage": None
+        }
+
+        return {
+            "jobId": job_id,
+            "status": "PROCESSING",
+            "progress": 5,
+            "videoUrl": None,
+            "errorMessage": None
+        }
 
     async def get_status(self, job_id: str) -> dict:
-        self.check_config()
+        if job_id not in JOBS:
+            raise ValueError("Video işi bulunamadı veya sunucu yeniden başladı.")
 
-        url = self.status_url.replace("{job_id}", job_id)
+        item = JOBS[job_id]
+        job = item["job"]
 
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.get(
-                url,
-                headers=self.headers()
-            )
-            response.raise_for_status()
-            data = response.json()
+        if item["status"] == "COMPLETED":
+            return {
+                "jobId": job_id,
+                "status": "COMPLETED",
+                "progress": 100,
+                "videoUrl": item["videoUrl"],
+                "errorMessage": None
+            }
 
-        return self.normalize_response(data, job_id)
+        if item["status"] == "FAILED":
+            return {
+                "jobId": job_id,
+                "status": "FAILED",
+                "progress": 0,
+                "videoUrl": None,
+                "errorMessage": item["errorMessage"]
+            }
 
-    @staticmethod
-    def normalize_response(data: dict, fallback_id: str = "") -> dict:
-        return {
-            "jobId": str(
-                data.get("jobId")
-                or data.get("id")
-                or fallback_id
-            ),
-            "status": str(
-                data.get("status", "PROCESSING")
-            ).upper(),
-            "progress": int(data.get("progress", 0)),
-            "videoUrl": (
-                data.get("videoUrl")
-                or data.get("video_url")
-                or data.get("url")
-            ),
-            "errorMessage": (
-                data.get("errorMessage")
-                or data.get("error")
-            ),
-        }
+        try:
+            is_done = await asyncio.to_thread(job.done)
 
+            if not is_done:
+                return {
+                    "jobId": job_id,
+                    "status": "PROCESSING",
+                    "progress": 50,
+                    "videoUrl": None,
+                    "errorMessage": None
+                }
 
-class HttpVideoProvider(BaseVideoProvider):
-    """Standart HTTP API kullanan video motoru bağlantısı."""
+            result = await asyncio.to_thread(job.result)
+            video_url = await asyncio.to_thread(save_video, result)
 
-    async def create_video(
-        self,
-        prompt: str,
-        style: str,
-        duration_seconds: int,
-        aspect_ratio: str,
-    ) -> dict:
-        self.check_config()
+            item["status"] = "COMPLETED"
+            item["videoUrl"] = video_url
 
-        payload = {
-            "prompt": prompt,
-            "style": style,
-            "durationSeconds": duration_seconds,
-            "aspectRatio": aspect_ratio,
-        }
+            return {
+                "jobId": job_id,
+                "status": "COMPLETED",
+                "progress": 100,
+                "videoUrl": video_url,
+                "errorMessage": None
+            }
 
-        async with httpx.AsyncClient(timeout=120) as client:
-            response = await client.post(
-                self.create_url,
-                json=payload,
-                headers=self.headers()
-            )
-            response.raise_for_status()
-            data = response.json()
+        except Exception as error:
+            item["status"] = "FAILED"
+            item["errorMessage"] = str(error)
 
-        result = self.normalize_response(data)
-
-        if not result["jobId"]:
-            raise ValueError(
-                "Video servisi yanıtında jobId veya id bulunamadı."
-            )
-
-        return result
+            return {
+                "jobId": job_id,
+                "status": "FAILED",
+                "progress": 0,
+                "videoUrl": None,
+                "errorMessage": str(error)
+            }
 
 
-class FreeVideoProvider(HttpVideoProvider):
-    """Ücretsiz video motoru."""
-
-    def __init__(self):
-        super().__init__("FREE")
+class FreeVideoProvider(BaseVideoProvider):
+    """Hugging Face pi-H3 ücretsiz erişim motoru."""
 
 
-class PaidVideoProvider(HttpVideoProvider):
-    """Ücretli video motoru."""
+class PaidVideoProvider:
+    """İleride ücretli video motoru için ayrılmış sınıf."""
 
-    def __init__(self):
-        super().__init__("PAID")
+    async def create_video(self, *args, **kwargs):
+        raise ValueError("Ücretli video motoru henüz yapılandırılmadı.")
+
+    async def get_status(self, job_id: str):
+        raise ValueError("Ücretli video motoru henüz yapılandırılmadı.")
 
 
-def get_provider(provider_name: str) -> BaseVideoProvider:
+def get_provider(provider_name: str):
     name = provider_name.upper()
 
-    if name == "FREE":
+    if name in ("FREE", "AUTO"):
         return FreeVideoProvider()
 
     if name == "PAID":
