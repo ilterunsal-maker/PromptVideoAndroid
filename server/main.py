@@ -41,6 +41,7 @@ class VideoJob(BaseModel):
 
 
 jobs = {}
+job_providers = {}
 
 
 def verify_api_key(x_api_key: Optional[str]):
@@ -59,8 +60,56 @@ def verify_api_key(x_api_key: Optional[str]):
         )
 
 
-def is_enabled(variable_name: str) -> bool:
-    return os.getenv(variable_name, "false").lower() == "true"
+def get_selected_provider(requested: str) -> str:
+    name = requested.upper()
+
+    if name in ("FREE", "PAID"):
+        return name
+
+    if name != "AUTO":
+        raise HTTPException(
+            status_code=400,
+            detail="Unknown video provider"
+        )
+
+    free_ready = bool(
+        os.getenv("FREE_VIDEO_CREATE_URL")
+        and os.getenv("FREE_VIDEO_STATUS_URL")
+    )
+
+    paid_ready = bool(
+        os.getenv("PAID_VIDEO_CREATE_URL")
+        and os.getenv("PAID_VIDEO_STATUS_URL")
+    )
+
+    if free_ready:
+        return "FREE"
+
+    if paid_ready:
+        return "PAID"
+
+    raise HTTPException(
+        status_code=503,
+        detail="No video provider is configured"
+    )
+
+
+def normalize_status(value: str) -> VideoStatus:
+    status = value.upper()
+
+    if status in ("QUEUED", "PENDING"):
+        return VideoStatus.QUEUED
+
+    if status in ("PROCESSING", "RUNNING", "IN_PROGRESS"):
+        return VideoStatus.PROCESSING
+
+    if status in ("COMPLETED", "SUCCEEDED", "SUCCESS", "DONE"):
+        return VideoStatus.COMPLETED
+
+    if status in ("FAILED", "ERROR", "CANCELLED"):
+        return VideoStatus.FAILED
+
+    return VideoStatus.PROCESSING
 
 
 @app.get("/")
@@ -79,8 +128,15 @@ def health():
 
 @app.get("/v1/providers")
 def list_providers():
-    free_enabled = is_enabled("FREE_VIDEO_ENABLED")
-    paid_enabled = is_enabled("PAID_VIDEO_ENABLED")
+    free_enabled = bool(
+        os.getenv("FREE_VIDEO_CREATE_URL")
+        and os.getenv("FREE_VIDEO_STATUS_URL")
+    )
+
+    paid_enabled = bool(
+        os.getenv("PAID_VIDEO_CREATE_URL")
+        and os.getenv("PAID_VIDEO_STATUS_URL")
+    )
 
     return {
         "providers": [
@@ -97,10 +153,9 @@ def list_providers():
             {
                 "id": "AUTO",
                 "type": "automatic",
-                "enabled": True
+                "enabled": free_enabled or paid_enabled
             }
-        ],
-        "message": "Available video engines"
+        ]
     }
 
 
@@ -111,18 +166,7 @@ async def create_video(
 ):
     verify_api_key(x_api_key)
 
-    selected_provider = request.provider.upper()
-
-    if selected_provider == "AUTO":
-        if is_enabled("FREE_VIDEO_ENABLED"):
-            selected_provider = "FREE"
-        elif is_enabled("PAID_VIDEO_ENABLED"):
-            selected_provider = "PAID"
-        else:
-            raise HTTPException(
-                status_code=503,
-                detail="No video engine is currently enabled."
-            )
+    selected_provider = get_selected_provider(request.provider)
 
     try:
         engine = get_provider(selected_provider)
@@ -134,55 +178,70 @@ async def create_video(
             aspect_ratio=request.aspectRatio
         )
 
-        job_id = str(result.get("jobId") or result.get("job_id") or uuid4())
+        job_id = str(result.get("jobId") or uuid4())
 
         job = VideoJob(
             jobId=job_id,
-            status=result.get("status", VideoStatus.QUEUED),
+            status=normalize_status(
+                result.get("status", "QUEUED")
+            ),
             progress=result.get("progress", 0),
-            videoUrl=result.get("videoUrl") or result.get("video_url"),
+            videoUrl=result.get("videoUrl"),
             errorMessage=result.get("errorMessage")
         )
 
         jobs[job_id] = job
+        job_providers[job_id] = selected_provider
 
         return job
 
-    except NotImplementedError as error:
+    except HTTPException:
+        raise
+
+    except Exception as error:
         raise HTTPException(
             status_code=503,
             detail=str(error)
         )
 
-    except ValueError as error:
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
-        )
-
-    except HTTPException:
-        raise
-
-    except Exception:
-        raise HTTPException(
-            status_code=500,
-            detail="Video generation failed. Please try again."
-        )
-
 
 @app.get("/v1/videos/{job_id}", response_model=VideoJob)
-def get_video_status(
+async def get_video_status(
     job_id: str,
     x_api_key: Optional[str] = Header(default=None)
 ):
     verify_api_key(x_api_key)
 
-    job = jobs.get(job_id)
-
-    if not job:
+    if job_id not in jobs:
         raise HTTPException(
             status_code=404,
             detail="Video job not found"
         )
 
-    return job
+    try:
+        selected_provider = job_providers[job_id]
+        engine = get_provider(selected_provider)
+
+        result = await engine.get_status(job_id)
+
+        updated_job = VideoJob(
+            jobId=job_id,
+            status=normalize_status(
+                result.get("status", "PROCESSING")
+            ),
+            progress=result.get("progress", 0),
+            videoUrl=result.get("videoUrl"),
+            errorMessage=result.get("errorMessage")
+        )
+
+        jobs[job_id] = updated_job
+        return updated_job
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail=str(error)
+        )
