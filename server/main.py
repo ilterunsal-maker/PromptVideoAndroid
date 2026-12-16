@@ -59,6 +59,10 @@ def verify_api_key(x_api_key: Optional[str]):
         )
 
 
+def is_enabled(variable_name: str) -> bool:
+    return os.getenv(variable_name, "false").lower() == "true"
+
+
 @app.get("/")
 def home():
     return {
@@ -75,8 +79,8 @@ def health():
 
 @app.get("/v1/providers")
 def list_providers():
-    free_enabled = os.getenv("FREE_VIDEO_ENABLED", "false").lower() == "true"
-    paid_enabled = os.getenv("PAID_VIDEO_ENABLED", "false").lower() == "true"
+    free_enabled = is_enabled("FREE_VIDEO_ENABLED")
+    paid_enabled = is_enabled("PAID_VIDEO_ENABLED")
 
     return {
         "providers": [
@@ -100,7 +104,6 @@ def list_providers():
     }
 
 
-
 @app.post("/v1/videos", response_model=VideoJob)
 async def create_video(
     request: VideoRequest,
@@ -111,7 +114,15 @@ async def create_video(
     selected_provider = request.provider.upper()
 
     if selected_provider == "AUTO":
-        selected_provider = "FREE"
+        if is_enabled("FREE_VIDEO_ENABLED"):
+            selected_provider = "FREE"
+        elif is_enabled("PAID_VIDEO_ENABLED"):
+            selected_provider = "PAID"
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail="No video engine is currently enabled."
+            )
 
     try:
         engine = get_provider(selected_provider)
@@ -123,29 +134,39 @@ async def create_video(
             aspect_ratio=request.aspectRatio
         )
 
-        job_id = str(result.get("jobId") or uuid4())
+        job_id = str(result.get("jobId") or result.get("job_id") or uuid4())
 
         job = VideoJob(
             jobId=job_id,
             status=result.get("status", VideoStatus.QUEUED),
             progress=result.get("progress", 0),
-            videoUrl=result.get("videoUrl"),
+            videoUrl=result.get("videoUrl") or result.get("video_url"),
             errorMessage=result.get("errorMessage")
         )
 
         jobs[job_id] = job
+
         return job
 
-    except NotImplementedError:
+    except NotImplementedError as error:
         raise HTTPException(
             status_code=503,
-            detail=f"{selected_provider} video engine is not connected yet."
+            detail=str(error)
         )
 
     except ValueError as error:
         raise HTTPException(
             status_code=400,
             detail=str(error)
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Video generation failed. Please try again."
         )
 
 
