@@ -75,14 +75,30 @@ def health():
 
 @app.get("/v1/providers")
 def list_providers():
+    free_enabled = os.getenv("FREE_VIDEO_ENABLED", "false").lower() == "true"
+    paid_enabled = os.getenv("PAID_VIDEO_ENABLED", "false").lower() == "true"
+
     return {
         "providers": [
-            {"id": "FREE", "type": "free", "enabled": False},
-            {"id": "PAID", "type": "paid", "enabled": False},
-            {"id": "AUTO", "type": "automatic", "enabled": True}
+            {
+                "id": "FREE",
+                "type": "free",
+                "enabled": free_enabled
+            },
+            {
+                "id": "PAID",
+                "type": "paid",
+                "enabled": paid_enabled
+            },
+            {
+                "id": "AUTO",
+                "type": "automatic",
+                "enabled": True
+            }
         ],
-        "message": "Video engines will be enabled after configuration."
+        "message": "Available video engines"
     }
+
 
 
 @app.post("/v1/videos", response_model=VideoJob)
