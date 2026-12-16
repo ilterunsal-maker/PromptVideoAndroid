@@ -1,13 +1,10 @@
 
+import os
 from abc import ABC, abstractmethod
-from typing import Optional
 
 
-class VideoProvider(ABC):
-    """Tüm video motorları için ortak arayüz."""
-
-    name: str
-    is_free: bool
+class BaseVideoProvider(ABC):
+    """Bütün video motorları için ortak arayüz."""
 
     @abstractmethod
     async def create_video(
@@ -15,52 +12,52 @@ class VideoProvider(ABC):
         prompt: str,
         style: str,
         duration_seconds: int,
-        aspect_ratio: str = "9:16"
+        aspect_ratio: str,
     ) -> dict:
         pass
 
 
-class FreeVideoProvider(VideoProvider):
-    name = "FREE"
-    is_free = True
+class FreeVideoProvider(BaseVideoProvider):
+    """Ücretsiz video motoru bağlantısı."""
 
     async def create_video(
         self,
         prompt: str,
         style: str,
         duration_seconds: int,
-        aspect_ratio: str = "9:16"
+        aspect_ratio: str,
     ) -> dict:
         raise NotImplementedError(
             "Ücretsiz video motoru henüz bağlanmadı."
         )
 
 
-class PaidVideoProvider(VideoProvider):
-    name = "PAID"
-    is_free = False
+class PaidVideoProvider(BaseVideoProvider):
+    """Ücretli video motorları için ortak bağlantı noktası."""
 
     async def create_video(
         self,
         prompt: str,
         style: str,
         duration_seconds: int,
-        aspect_ratio: str = "9:16"
+        aspect_ratio: str,
     ) -> dict:
         raise NotImplementedError(
             "Ücretli video motoru henüz bağlanmadı."
         )
 
 
-def get_provider(provider: str) -> VideoProvider:
-    """İstenen video motorunu seçer."""
+def get_provider(provider_name: str) -> BaseVideoProvider:
+    name = provider_name.upper()
 
-    selected = provider.upper()
-
-    if selected == "FREE":
+    if name == "FREE":
+        if os.getenv("FREE_VIDEO_ENABLED", "false").lower() != "true":
+            raise ValueError("Ücretsiz video motoru henüz etkinleştirilmedi.")
         return FreeVideoProvider()
 
-    if selected == "PAID":
+    if name == "PAID":
+        if os.getenv("PAID_VIDEO_ENABLED", "false").lower() != "true":
+            raise ValueError("Ücretli video motoru henüz etkinleştirilmedi.")
         return PaidVideoProvider()
 
-    raise ValueError("Geçersiz video motoru seçimi.")
+    raise ValueError(f"Bilinmeyen video motoru: {name}")
