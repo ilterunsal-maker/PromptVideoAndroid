@@ -1,11 +1,12 @@
 
 import os
+import time
 from uuid import uuid4
 from enum import Enum
 from typing import Optional
-from pathlib import Path
+from collections import defaultdict, deque
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -13,13 +14,13 @@ from providers import get_provider, OUTPUT_DIR
 
 
 app = FastAPI(
-    title="Prompt Video API",
-    version="1.1.0",
-    description="Hybrid AI video generation server"
+    title="TRNC AI API",
+    version="1.2.0",
+    description="TRNC AI video generation server"
 )
 
-# Üretilen videoları HTTP üzerinden sun.
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
 app.mount(
     "/generated",
     StaticFiles(directory=str(OUTPUT_DIR)),
@@ -39,7 +40,7 @@ class VideoRequest(BaseModel):
     style: str = "REALISTIC"
     durationSeconds: int = Field(default=10, ge=5, le=15)
     aspectRatio: str = "9:16"
-    provider: str = "AUTO"
+    provider: str = "FREE"
 
 
 class VideoJob(BaseModel):
@@ -53,21 +54,33 @@ class VideoJob(BaseModel):
 jobs = {}
 job_providers = {}
 
+# Basit test koruması:
+# Her IP adresine 10 dakikada en fazla 3 video isteği.
+request_history = defaultdict(deque)
+RATE_LIMIT = 3
+RATE_WINDOW = 600
 
-def verify_api_key(x_api_key: Optional[str]):
-    expected_key = os.getenv("PROMPT_VIDEO_API_KEY")
 
-    if not expected_key:
+def check_rate_limit(request: Request):
+    client_ip = (
+        request.client.host
+        if request.client
+        else "unknown"
+    )
+
+    now = time.monotonic()
+    history = request_history[client_ip]
+
+    while history and now - history[0] > RATE_WINDOW:
+        history.popleft()
+
+    if len(history) >= RATE_LIMIT:
         raise HTTPException(
-            status_code=503,
-            detail="Server API key is not configured"
+            status_code=429,
+            detail="Video oluşturma sınırına ulaştınız. Daha sonra tekrar deneyin."
         )
 
-    if x_api_key != expected_key:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid API key"
-        )
+    history.append(now)
 
 
 def get_selected_provider(requested: str) -> str:
@@ -109,9 +122,9 @@ def normalize_status(value: str) -> VideoStatus:
 @app.get("/")
 def home():
     return {
-        "app": "Prompt Video",
+        "app": "TRNC AI",
         "status": "online",
-        "version": "1.1.0"
+        "version": "1.2.0"
     }
 
 
@@ -150,9 +163,9 @@ def list_providers():
 @app.post("/v1/videos", response_model=VideoJob)
 async def create_video(
     request: VideoRequest,
-    x_api_key: Optional[str] = Header(default=None)
+    http_request: Request
 ):
-    verify_api_key(x_api_key)
+    check_rate_limit(http_request)
 
     selected_provider = get_selected_provider(request.provider)
 
@@ -186,19 +199,15 @@ async def create_video(
     except HTTPException:
         raise
 
-    except Exception as error:
+    except Exception:
         raise HTTPException(
             status_code=503,
-            detail=str(error)
+            detail="Video motoruna şu anda ulaşılamıyor. Daha sonra tekrar deneyin."
         )
 
 
 @app.get("/v1/videos/{job_id}", response_model=VideoJob)
-async def get_video_status(
-    job_id: str,
-    x_api_key: Optional[str] = Header(default=None)
-):
-    verify_api_key(x_api_key)
+async def get_video_status(job_id: str):
 
     if job_id not in jobs:
         raise HTTPException(
@@ -214,12 +223,12 @@ async def get_video_status(
 
         video_url = result.get("videoUrl")
 
-        # Yerel video adresini tam URL'ye dönüştür.
         if video_url and video_url.startswith("/"):
             base_url = os.getenv(
                 "PUBLIC_BASE_URL",
                 "https://promptvideoandroid.onrender.com"
             ).rstrip("/")
+
             video_url = base_url + video_url
 
         updated_job = VideoJob(
@@ -238,8 +247,8 @@ async def get_video_status(
     except HTTPException:
         raise
 
-    except Exception as error:
+    except Exception:
         raise HTTPException(
             status_code=503,
-            detail=str(error)
+            detail="Video durumu şu anda alınamıyor."
         )
