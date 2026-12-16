@@ -19,7 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,7 +54,7 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 PromptVideoScreen(
-                    onCreateVideo = { prompt, style, duration, apiKey, update ->
+                    onCreateVideo = { prompt, style, duration, update ->
                         executor.execute {
                             try {
                                 runOnUiThread {
@@ -73,7 +72,6 @@ class MainActivity : ComponentActivity() {
                                 val createResponse = apiRequest(
                                     path = "/v1/videos",
                                     method = "POST",
-                                    apiKey = apiKey,
                                     body = requestBody.toString()
                                 )
 
@@ -86,8 +84,7 @@ class MainActivity : ComponentActivity() {
 
                                     val statusResponse = apiRequest(
                                         path = "/v1/videos/$jobId",
-                                        method = "GET",
-                                        apiKey = apiKey
+                                        method = "GET"
                                     )
 
                                     val status = statusResponse
@@ -155,7 +152,7 @@ class MainActivity : ComponentActivity() {
                             )
                             startActivity(intent)
                         } catch (_: Exception) {
-                            // Cihazda uygun video oynatıcı bulunamazsa işlem yapılmaz.
+                            // Uygun video oynatıcı bulunamadı.
                         }
                     }
                 )
@@ -166,7 +163,6 @@ class MainActivity : ComponentActivity() {
     private fun apiRequest(
         path: String,
         method: String,
-        apiKey: String,
         body: String? = null
     ): JSONObject {
 
@@ -178,7 +174,6 @@ class MainActivity : ComponentActivity() {
             connection.connectTimeout = 60000
             connection.readTimeout = 60000
             connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("X-API-KEY", apiKey)
 
             if (method == "POST") {
                 connection.doOutput = true
@@ -236,7 +231,6 @@ private fun PromptVideoScreen(
         String,
         String,
         Int,
-        String,
         (String, String?, Boolean) -> Unit
     ) -> Unit,
     onPlayVideo: (String) -> Unit
@@ -248,7 +242,6 @@ private fun PromptVideoScreen(
         )
     }
 
-    var apiKey by remember { mutableStateOf("") }
     var selectedStyle by remember { mutableStateOf("Sinematik") }
     var selectedDuration by remember { mutableIntStateOf(10) }
 
@@ -333,34 +326,6 @@ private fun PromptVideoScreen(
                 unfocusedTextColor = White
             ),
             shape = RoundedCornerShape(16.dp)
-        )
-
-        Text(
-            "API anahtarı",
-            color = White,
-            fontWeight = FontWeight.Bold
-        )
-
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Render API anahtarını gir") },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = Panel,
-                unfocusedContainerColor = Panel,
-                focusedBorderColor = Accent,
-                focusedTextColor = White,
-                unfocusedTextColor = White
-            )
-        )
-
-        Text(
-            "Anahtar bu ekranda oturum boyunca kullanılır; uygulama içine sabit olarak yazılmaz.",
-            color = Muted,
-            fontSize = 11.sp
         )
 
         Text(
@@ -484,17 +449,14 @@ private fun PromptVideoScreen(
                 onCreateVideo(
                     prompt,
                     selectedStyle,
-                    selectedDuration,
-                    apiKey
+                    selectedDuration
                 ) { message, url, loading ->
                     statusText = message
                     videoUrl = url
                     isGenerating = loading
                 }
             },
-            enabled = !isGenerating &&
-                prompt.isNotBlank() &&
-                apiKey.isNotBlank(),
+            enabled = !isGenerating && prompt.isNotBlank(),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp),
@@ -537,7 +499,7 @@ private fun PromptVideoScreen(
         }
 
         Text(
-            "TRNC AI • 0.3.0",
+            "TRNC AI • 0.4.0",
             color = Muted,
             fontSize = 10.sp,
             textAlign = TextAlign.Center,
