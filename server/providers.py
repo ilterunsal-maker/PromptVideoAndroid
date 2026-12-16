@@ -13,27 +13,27 @@ SPACE_ID = "Lakonik/pi-H3"
 OUTPUT_DIR = Path(__file__).resolve().parent / "generated"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Sunucu yeniden başlatılmadığı sürece devam eden işleri saklar.
 JOBS = {}
 CLIENT = None
 
 
 def get_client():
     global CLIENT
+
     if CLIENT is None:
         CLIENT = Client(
             SPACE_ID,
             hf_token=os.getenv("HF_TOKEN") or None
         )
+
     return CLIENT
 
 
 def find_video_file(data: Any):
-    """Gradio yanıtının içinden video dosyasını bulur."""
-
     if isinstance(data, dict):
         for key in ("video", "path", "url", "name"):
             value = data.get(key)
+
             if value:
                 found = find_video_file(value)
                 if found:
@@ -51,7 +51,7 @@ def find_video_file(data: Any):
                 return found
 
     elif isinstance(data, str):
-        if data.startswith("http://") or data.startswith("https://"):
+        if data.startswith(("http://", "https://")):
             return data
 
         if os.path.isfile(data):
@@ -65,10 +65,10 @@ def save_video(result):
 
     if not source:
         raise ValueError(
-            f"Video dosyası Gradio yanıtında bulunamadı: {result}"
+            f"Video dosyası yanıt içinde bulunamadı: {result}"
         )
 
-    if source.startswith("http://") or source.startswith("https://"):
+    if source.startswith(("http://", "https://")):
         return source
 
     extension = Path(source).suffix or ".mp4"
@@ -80,14 +80,10 @@ def save_video(result):
     return f"/generated/{filename}"
 
 
-def run_generation(
-    prompt: str,
-    duration_seconds: int,
-    aspect_ratio: str
-):
+def run_generation(prompt, duration_seconds, aspect_ratio):
     client = get_client()
 
-    job = client.submit(
+    return client.submit(
         prompt=prompt,
         seed=0,
         randomize=True,
@@ -101,10 +97,9 @@ def run_generation(
         api_name="/generate"
     )
 
-    return job
-
 
 class BaseVideoProvider:
+
     async def create_video(
         self,
         prompt: str,
@@ -114,7 +109,14 @@ class BaseVideoProvider:
     ) -> dict:
 
         if not 5 <= duration_seconds <= 15:
-            raise ValueError("Video süresi 5-15 saniye arasında olmalı.")
+            raise ValueError(
+                "Video süresi 5-15 saniye arasında olmalı."
+            )
+
+        if aspect_ratio not in ("9:16", "16:9"):
+            raise ValueError(
+                "Görüntü oranı 9:16 veya 16:9 olmalı."
+            )
 
         final_prompt = f"{prompt}. Visual style: {style}."
 
@@ -143,11 +145,13 @@ class BaseVideoProvider:
         }
 
     async def get_status(self, job_id: str) -> dict:
+
         if job_id not in JOBS:
-            raise ValueError("Video işi bulunamadı veya sunucu yeniden başladı.")
+            raise ValueError(
+                "Video işi bulunamadı veya sunucu yeniden başladı."
+            )
 
         item = JOBS[job_id]
-        job = item["job"]
 
         if item["status"] == "COMPLETED":
             return {
@@ -167,6 +171,8 @@ class BaseVideoProvider:
                 "errorMessage": item["errorMessage"]
             }
 
+        job = item["job"]
+
         try:
             is_done = await asyncio.to_thread(job.done)
 
@@ -180,7 +186,11 @@ class BaseVideoProvider:
                 }
 
             result = await asyncio.to_thread(job.result)
-            video_url = await asyncio.to_thread(save_video, result)
+
+            video_url = await asyncio.to_thread(
+                save_video,
+                result
+            )
 
             item["status"] = "COMPLETED"
             item["videoUrl"] = video_url
@@ -211,13 +221,16 @@ class FreeVideoProvider(BaseVideoProvider):
 
 
 class PaidVideoProvider:
-    """İleride ücretli video motoru için ayrılmış sınıf."""
 
     async def create_video(self, *args, **kwargs):
-        raise ValueError("Ücretli video motoru henüz yapılandırılmadı.")
+        raise ValueError(
+            "Ücretli video motoru henüz yapılandırılmadı."
+        )
 
     async def get_status(self, job_id: str):
-        raise ValueError("Ücretli video motoru henüz yapılandırılmadı.")
+        raise ValueError(
+            "Ücretli video motoru henüz yapılandırılmadı."
+        )
 
 
 def get_provider(provider_name: str):
@@ -229,4 +242,6 @@ def get_provider(provider_name: str):
     if name == "PAID":
         return PaidVideoProvider()
 
-    raise ValueError(f"Bilinmeyen video motoru: {name}")
+    raise ValueError(
+        f"Bilinmeyen video motoru: {name}"
+    )
