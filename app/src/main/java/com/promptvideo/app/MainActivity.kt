@@ -26,8 +26,6 @@ import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.util.concurrent.Executors
 
 private val Bg = Color(0xFF10131B)
@@ -36,8 +34,7 @@ private val Accent = Color(0xFFF97316)
 private val Muted = Color(0xFFA1A1AA)
 private val White = Color(0xFFF8FAFC)
 
-private const val API_BASE =
-    "https://promptvideoandroid.onrender.com"
+private const val API_BASE = "https://promptvideoandroid.onrender.com"
 
 class MainActivity : ComponentActivity() {
 
@@ -61,7 +58,9 @@ class MainActivity : ComponentActivity() {
                     onCreateVideo = { prompt, style, duration, apiKey, update ->
                         executor.execute {
                             try {
-                                update("Sunucuya bağlanılıyor...", null, true)
+                                runOnUiThread {
+                                    update("Sunucuya bağlanılıyor...", null, true)
+                                }
 
                                 val requestBody = JSONObject().apply {
                                     put("prompt", prompt)
@@ -79,12 +78,10 @@ class MainActivity : ComponentActivity() {
                                 )
 
                                 val jobId = createResponse.getString("jobId")
-
                                 var completedUrl: String? = null
                                 var finished = false
 
                                 for (attempt in 1..150) {
-
                                     Thread.sleep(4000)
 
                                     val statusResponse = apiRequest(
@@ -93,15 +90,16 @@ class MainActivity : ComponentActivity() {
                                         apiKey = apiKey
                                     )
 
-                                    val status =
-                                        statusResponse.optString("status")
+                                    val status = statusResponse
+                                        .optString("status")
+                                        .uppercase()
 
-                                    val progress =
-                                        statusResponse.optInt("progress", 0)
+                                    val progress = statusResponse
+                                        .optInt("progress", 0)
 
                                     if (status == "COMPLETED") {
-                                        completedUrl =
-                                            statusResponse.optString("videoUrl")
+                                        completedUrl = statusResponse
+                                            .optString("videoUrl")
                                         finished = true
                                         break
                                     }
@@ -115,11 +113,13 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
 
-                                    update(
-                                        "Video hazırlanıyor... %$progress",
-                                        null,
-                                        true
-                                    )
+                                    runOnUiThread {
+                                        update(
+                                            "Video hazırlanıyor... %$progress",
+                                            null,
+                                            true
+                                        )
+                                    }
                                 }
 
                                 if (!finished || completedUrl.isNullOrBlank()) {
@@ -128,18 +128,22 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                update(
-                                    "Video başarıyla oluşturuldu!",
-                                    completedUrl,
-                                    false
-                                )
+                                runOnUiThread {
+                                    update(
+                                        "Video başarıyla oluşturuldu!",
+                                        completedUrl,
+                                        false
+                                    )
+                                }
 
                             } catch (error: Exception) {
-                                update(
-                                    "Hata: ${error.message ?: "Bağlantı kurulamadı."}",
-                                    null,
-                                    false
-                                )
+                                runOnUiThread {
+                                    update(
+                                        "Hata: ${error.message ?: "Bağlantı kurulamadı."}",
+                                        null,
+                                        false
+                                    )
+                                }
                             }
                         }
                     },
@@ -151,7 +155,7 @@ class MainActivity : ComponentActivity() {
                             )
                             startActivity(intent)
                         } catch (_: Exception) {
-                            // Oynatıcı bulunamazsa sistem hata gösterir.
+                            // Cihazda uygun video oynatıcı bulunamazsa işlem yapılmaz.
                         }
                     }
                 )
@@ -169,52 +173,55 @@ class MainActivity : ComponentActivity() {
         val connection = URL(API_BASE + path)
             .openConnection() as HttpURLConnection
 
-        connection.requestMethod = method
-        connection.connectTimeout = 60000
-        connection.readTimeout = 60000
-        connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("X-API-KEY", apiKey)
+        try {
+            connection.requestMethod = method
+            connection.connectTimeout = 60000
+            connection.readTimeout = 60000
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("X-API-KEY", apiKey)
 
-        if (method == "POST") {
-            connection.doOutput = true
-            connection.setRequestProperty(
-                "Content-Type",
-                "application/json"
-            )
-
-            connection.outputStream.use {
-                it.write(body!!.toByteArray(Charsets.UTF_8))
-            }
-        }
-
-        val responseCode = connection.responseCode
-
-        val stream = if (responseCode in 200..299) {
-            connection.inputStream
-        } else {
-            connection.errorStream
-        }
-
-        val responseText = stream?.bufferedReader()?.use {
-            it.readText()
-        } ?: ""
-
-        connection.disconnect()
-
-        if (responseCode !in 200..299) {
-            val message = try {
-                JSONObject(responseText).optString(
-                    "detail",
-                    responseText
+            if (method == "POST") {
+                connection.doOutput = true
+                connection.setRequestProperty(
+                    "Content-Type",
+                    "application/json"
                 )
-            } catch (_: Exception) {
-                responseText
+
+                connection.outputStream.use {
+                    it.write(body!!.toByteArray(Charsets.UTF_8))
+                }
             }
 
-            throw Exception("Sunucu hatası ($responseCode): $message")
-        }
+            val responseCode = connection.responseCode
 
-        return JSONObject(responseText)
+            val stream = if (responseCode in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+
+            val responseText = stream?.bufferedReader()?.use {
+                it.readText()
+            } ?: ""
+
+            if (responseCode !in 200..299) {
+                val message = try {
+                    JSONObject(responseText).optString(
+                        "detail",
+                        responseText
+                    )
+                } catch (_: Exception) {
+                    responseText
+                }
+
+                throw Exception("Sunucu hatası ($responseCode): $message")
+            }
+
+            return JSONObject(responseText)
+
+        } finally {
+            connection.disconnect()
+        }
     }
 
     override fun onDestroy() {
@@ -279,13 +286,13 @@ private fun PromptVideoScreen(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "PROMPT VIDEO",
+                    "TRNC AI",
                     color = White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
-                    "AI SHORTS STUDIO",
+                    "AI VIDEO STUDIO",
                     color = Muted,
                     fontSize = 11.sp
                 )
@@ -351,7 +358,7 @@ private fun PromptVideoScreen(
         )
 
         Text(
-            "Anahtar yalnızca bu oturumda kullanılır; uygulama içine kaydedilmez.",
+            "Anahtar bu ekranda oturum boyunca kullanılır; uygulama içine sabit olarak yazılmaz.",
             color = Muted,
             fontSize = 11.sp
         )
@@ -471,6 +478,8 @@ private fun PromptVideoScreen(
         Button(
             onClick = {
                 videoUrl = null
+                statusText = ""
+                isGenerating = true
 
                 onCreateVideo(
                     prompt,
@@ -528,7 +537,7 @@ private fun PromptVideoScreen(
         }
 
         Text(
-            "PROMPT VIDEO • 0.2.0",
+            "TRNC AI • 0.3.0",
             color = Muted,
             fontSize = 10.sp,
             textAlign = TextAlign.Center,
