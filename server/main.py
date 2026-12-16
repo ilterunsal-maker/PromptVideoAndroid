@@ -1,10 +1,13 @@
 
 import os
+from uuid import uuid4
 from enum import Enum
 from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
+
+from providers import get_provider
 
 
 app = FastAPI(
@@ -37,6 +40,9 @@ class VideoJob(BaseModel):
     errorMessage: Optional[str] = None
 
 
+jobs = {}
+
+
 def verify_api_key(x_api_key: Optional[str]):
     expected_key = os.getenv("PROMPT_VIDEO_API_KEY")
 
@@ -67,18 +73,64 @@ def health():
     return {"status": "healthy"}
 
 
+@app.get("/v1/providers")
+def list_providers():
+    return {
+        "providers": [
+            {"id": "FREE", "type": "free", "enabled": False},
+            {"id": "PAID", "type": "paid", "enabled": False},
+            {"id": "AUTO", "type": "automatic", "enabled": True}
+        ],
+        "message": "Video engines will be enabled after configuration."
+    }
+
+
 @app.post("/v1/videos", response_model=VideoJob)
-def create_video(
+async def create_video(
     request: VideoRequest,
     x_api_key: Optional[str] = Header(default=None)
 ):
     verify_api_key(x_api_key)
 
-    # Video provider will be connected in the next stage.
-    raise HTTPException(
-        status_code=503,
-        detail="No video provider is configured yet"
-    )
+    selected_provider = request.provider.upper()
+
+    if selected_provider == "AUTO":
+        selected_provider = "FREE"
+
+    try:
+        engine = get_provider(selected_provider)
+
+        result = await engine.create_video(
+            prompt=request.prompt,
+            style=request.style,
+            duration_seconds=request.durationSeconds,
+            aspect_ratio=request.aspectRatio
+        )
+
+        job_id = str(result.get("jobId") or uuid4())
+
+        job = VideoJob(
+            jobId=job_id,
+            status=result.get("status", VideoStatus.QUEUED),
+            progress=result.get("progress", 0),
+            videoUrl=result.get("videoUrl"),
+            errorMessage=result.get("errorMessage")
+        )
+
+        jobs[job_id] = job
+        return job
+
+    except NotImplementedError:
+        raise HTTPException(
+            status_code=503,
+            detail=f"{selected_provider} video engine is not connected yet."
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
 
 
 @app.get("/v1/videos/{job_id}", response_model=VideoJob)
@@ -88,7 +140,12 @@ def get_video_status(
 ):
     verify_api_key(x_api_key)
 
-    raise HTTPException(
-        status_code=404,
-        detail="Video job not found"
-    )
+    job = jobs.get(job_id)
+
+    if not job:
+        raise HTTPException(
+            status_code=404,
+            detail="Video job not found"
+        )
+
+    return job
