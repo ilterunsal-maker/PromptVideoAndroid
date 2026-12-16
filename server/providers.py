@@ -21,10 +21,7 @@ def get_client():
     global CLIENT
 
     if CLIENT is None:
-        CLIENT = Client(
-            SPACE_ID,
-            hf_token=os.getenv("HF_TOKEN") or None
-        )
+        CLIENT = Client(SPACE_ID)
 
     return CLIENT
 
