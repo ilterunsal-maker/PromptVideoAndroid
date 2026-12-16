@@ -1,0 +1,24 @@
+PROMPT VIDEO — WEB ÜZERİNDEN APK OLUŞTURMA
+
+Android Studio kurmadan GitHub Actions ile bulutta APK oluşturabilirsin.
+
+1. https://github.com adresinde ücretsiz hesap aç veya giriş yap.
+2. Sağ üstte + > New repository seç. Adı PromptVideoAndroid olsun.
+3. Create repository de.
+4. Bu ZIP'i bilgisayarında çıkar.
+5. İçindeki PromptVideoAndroid klasörünü aç. app klasörü, build.gradle.kts,
+   settings.gradle.kts ve .github klasörünü göreceksin.
+6. GitHub deposunda Add file > Upload files seç.
+7. PromptVideoAndroid klasörünün içindeki TÜM dosya ve klasörleri depo ana
+   sayfasına yükle. PromptVideoAndroid adında ekstra bir üst klasör oluşturma.
+8. Commit changes de.
+9. Actions sekmesini aç. Build Prompt Video APK iş akışını seç.
+10. Run workflow düğmesine bas.
+11. İşlem bitince ilgili çalıştırmaya gir. Artifacts bölümünden
+    PromptVideo-debug-apk dosyasını indir.
+12. İnen ZIP'i aç. app-debug.apk dosyasını Android telefonuna gönder ve kur.
+
+Notlar:
+- GitHub Actions ücretsiz kullanım sınırları hesaba ve depo ayarlarına tabidir.
+- Bu APK şu an uygulama arayüzünü içerir. Gerçek AI video motoru henüz bağlı değildir.
+- İş bilgisayarında GitHub veya dosya yükleme engelleniyorsa kişisel bilgisayar kullan.
