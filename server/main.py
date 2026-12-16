@@ -3,17 +3,27 @@ import os
 from uuid import uuid4
 from enum import Enum
 from typing import Optional
+from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from providers import get_provider
+from providers import get_provider, OUTPUT_DIR
 
 
 app = FastAPI(
     title="Prompt Video API",
-    version="1.0.0",
+    version="1.1.0",
     description="Hybrid AI video generation server"
+)
+
+# Üretilen videoları HTTP üzerinden sun.
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+app.mount(
+    "/generated",
+    StaticFiles(directory=str(OUTPUT_DIR)),
+    name="generated"
 )
 
 
@@ -27,7 +37,7 @@ class VideoStatus(str, Enum):
 class VideoRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=2000)
     style: str = "REALISTIC"
-    durationSeconds: int = Field(default=10, ge=5, le=60)
+    durationSeconds: int = Field(default=10, ge=5, le=15)
     aspectRatio: str = "9:16"
     provider: str = "AUTO"
 
@@ -63,34 +73,18 @@ def verify_api_key(x_api_key: Optional[str]):
 def get_selected_provider(requested: str) -> str:
     name = requested.upper()
 
-    if name in ("FREE", "PAID"):
-        return name
-
-    if name != "AUTO":
-        raise HTTPException(
-            status_code=400,
-            detail="Unknown video provider"
-        )
-
-    free_ready = bool(
-        os.getenv("FREE_VIDEO_CREATE_URL")
-        and os.getenv("FREE_VIDEO_STATUS_URL")
-    )
-
-    paid_ready = bool(
-        os.getenv("PAID_VIDEO_CREATE_URL")
-        and os.getenv("PAID_VIDEO_STATUS_URL")
-    )
-
-    if free_ready:
+    if name in ("FREE", "AUTO"):
         return "FREE"
 
-    if paid_ready:
-        return "PAID"
+    if name == "PAID":
+        raise HTTPException(
+            status_code=503,
+            detail="Paid video provider is not configured yet"
+        )
 
     raise HTTPException(
-        status_code=503,
-        detail="No video provider is configured"
+        status_code=400,
+        detail="Unknown video provider"
     )
 
 
@@ -117,7 +111,7 @@ def home():
     return {
         "app": "Prompt Video",
         "status": "online",
-        "version": "1.0.0"
+        "version": "1.1.0"
     }
 
 
@@ -128,32 +122,26 @@ def health():
 
 @app.get("/v1/providers")
 def list_providers():
-    free_enabled = bool(
-        os.getenv("FREE_VIDEO_CREATE_URL")
-        and os.getenv("FREE_VIDEO_STATUS_URL")
-    )
-
-    paid_enabled = bool(
-        os.getenv("PAID_VIDEO_CREATE_URL")
-        and os.getenv("PAID_VIDEO_STATUS_URL")
-    )
-
     return {
         "providers": [
             {
                 "id": "FREE",
                 "type": "free",
-                "enabled": free_enabled
+                "enabled": True,
+                "name": "Hugging Face pi-H3",
+                "note": "Free Space access; quota and availability may vary"
             },
             {
                 "id": "PAID",
                 "type": "paid",
-                "enabled": paid_enabled
+                "enabled": False,
+                "name": "Paid provider",
+                "note": "Not configured yet"
             },
             {
                 "id": "AUTO",
                 "type": "automatic",
-                "enabled": free_enabled or paid_enabled
+                "enabled": True
             }
         ]
     }
@@ -224,13 +212,23 @@ async def get_video_status(
 
         result = await engine.get_status(job_id)
 
+        video_url = result.get("videoUrl")
+
+        # Yerel video adresini tam URL'ye dönüştür.
+        if video_url and video_url.startswith("/"):
+            base_url = os.getenv(
+                "PUBLIC_BASE_URL",
+                "https://promptvideoandroid.onrender.com"
+            ).rstrip("/")
+            video_url = base_url + video_url
+
         updated_job = VideoJob(
             jobId=job_id,
             status=normalize_status(
                 result.get("status", "PROCESSING")
             ),
             progress=result.get("progress", 0),
-            videoUrl=result.get("videoUrl"),
+            videoUrl=video_url,
             errorMessage=result.get("errorMessage")
         )
 
