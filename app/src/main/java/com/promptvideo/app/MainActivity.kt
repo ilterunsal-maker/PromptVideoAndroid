@@ -1,48 +1,34 @@
+
 package com.promptvideo.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.Executors
 
 private val Bg = Color(0xFF10131B)
 private val Panel = Color(0xFF1D2330)
@@ -50,145 +36,503 @@ private val Accent = Color(0xFFF97316)
 private val Muted = Color(0xFFA1A1AA)
 private val White = Color(0xFFF8FAFC)
 
+private const val API_BASE =
+    "https://promptvideoandroid.onrender.com"
+
 class MainActivity : ComponentActivity() {
+
+    private val executor = Executors.newSingleThreadExecutor()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(
-                primary = Accent, background = Bg, surface = Panel,
-                onPrimary = Color.White, onBackground = White, onSurface = White
-            )) {
-                PromptVideoScreen(onCreateVideo = { prompt, style, duration ->
-                    Toast.makeText(
-                        this,
-                        "Arayüz hazır. Video motoru sonraki aşamada bağlanacak.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                })
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Accent,
+                    background = Bg,
+                    surface = Panel,
+                    onPrimary = Color.White,
+                    onBackground = White,
+                    onSurface = White
+                )
+            ) {
+                PromptVideoScreen(
+                    onCreateVideo = { prompt, style, duration, apiKey, update ->
+                        executor.execute {
+                            try {
+                                update("Sunucuya bağlanılıyor...", null, true)
+
+                                val requestBody = JSONObject().apply {
+                                    put("prompt", prompt)
+                                    put("style", style)
+                                    put("durationSeconds", duration)
+                                    put("aspectRatio", "9:16")
+                                    put("provider", "FREE")
+                                }
+
+                                val createResponse = apiRequest(
+                                    path = "/v1/videos",
+                                    method = "POST",
+                                    apiKey = apiKey,
+                                    body = requestBody.toString()
+                                )
+
+                                val jobId = createResponse.getString("jobId")
+
+                                var completedUrl: String? = null
+                                var finished = false
+
+                                for (attempt in 1..150) {
+
+                                    Thread.sleep(4000)
+
+                                    val statusResponse = apiRequest(
+                                        path = "/v1/videos/$jobId",
+                                        method = "GET",
+                                        apiKey = apiKey
+                                    )
+
+                                    val status =
+                                        statusResponse.optString("status")
+
+                                    val progress =
+                                        statusResponse.optInt("progress", 0)
+
+                                    if (status == "COMPLETED") {
+                                        completedUrl =
+                                            statusResponse.optString("videoUrl")
+                                        finished = true
+                                        break
+                                    }
+
+                                    if (status == "FAILED") {
+                                        throw Exception(
+                                            statusResponse.optString(
+                                                "errorMessage",
+                                                "Video oluşturulamadı."
+                                            )
+                                        )
+                                    }
+
+                                    update(
+                                        "Video hazırlanıyor... %$progress",
+                                        null,
+                                        true
+                                    )
+                                }
+
+                                if (!finished || completedUrl.isNullOrBlank()) {
+                                    throw Exception(
+                                        "İşlem zaman aşımına uğradı. Daha sonra tekrar deneyin."
+                                    )
+                                }
+
+                                update(
+                                    "Video başarıyla oluşturuldu!",
+                                    completedUrl,
+                                    false
+                                )
+
+                            } catch (error: Exception) {
+                                update(
+                                    "Hata: ${error.message ?: "Bağlantı kurulamadı."}",
+                                    null,
+                                    false
+                                )
+                            }
+                        }
+                    },
+                    onPlayVideo = { videoUrl ->
+                        try {
+                            val intent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(videoUrl)
+                            )
+                            startActivity(intent)
+                        } catch (_: Exception) {
+                            // Oynatıcı bulunamazsa sistem hata gösterir.
+                        }
+                    }
+                )
             }
         }
+    }
+
+    private fun apiRequest(
+        path: String,
+        method: String,
+        apiKey: String,
+        body: String? = null
+    ): JSONObject {
+
+        val connection = URL(API_BASE + path)
+            .openConnection() as HttpURLConnection
+
+        connection.requestMethod = method
+        connection.connectTimeout = 60000
+        connection.readTimeout = 60000
+        connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("X-API-KEY", apiKey)
+
+        if (method == "POST") {
+            connection.doOutput = true
+            connection.setRequestProperty(
+                "Content-Type",
+                "application/json"
+            )
+
+            connection.outputStream.use {
+                it.write(body!!.toByteArray(Charsets.UTF_8))
+            }
+        }
+
+        val responseCode = connection.responseCode
+
+        val stream = if (responseCode in 200..299) {
+            connection.inputStream
+        } else {
+            connection.errorStream
+        }
+
+        val responseText = stream?.bufferedReader()?.use {
+            it.readText()
+        } ?: ""
+
+        connection.disconnect()
+
+        if (responseCode !in 200..299) {
+            val message = try {
+                JSONObject(responseText).optString(
+                    "detail",
+                    responseText
+                )
+            } catch (_: Exception) {
+                responseText
+            }
+
+            throw Exception("Sunucu hatası ($responseCode): $message")
+        }
+
+        return JSONObject(responseText)
+    }
+
+    override fun onDestroy() {
+        executor.shutdown()
+        super.onDestroy()
     }
 }
 
 @Composable
-private fun PromptVideoScreen(onCreateVideo: (String, String, String) -> Unit) {
+private fun PromptVideoScreen(
+    onCreateVideo: (
+        String,
+        String,
+        Int,
+        String,
+        (String, String?, Boolean) -> Unit
+    ) -> Unit,
+    onPlayVideo: (String) -> Unit
+) {
+
     var prompt by remember {
-        mutableStateOf("Gün batımında sahil yolunda ilerleyen spor bir otomobil, sinematik kamera hareketleri, gerçekçi görüntü, etkileyici ışıklar")
+        mutableStateOf(
+            "Gün batımında sahil yolunda ilerleyen siyah Opel Insignia, sinematik kamera hareketleri, gerçekçi görüntü"
+        )
     }
+
+    var apiKey by remember { mutableStateOf("") }
     var selectedStyle by remember { mutableStateOf("Sinematik") }
-    var selectedDuration by remember { mutableStateOf("15 saniye") }
+    var selectedDuration by remember { mutableIntStateOf(10) }
+
+    var statusText by remember { mutableStateOf("") }
+    var videoUrl by remember { mutableStateOf<String?>(null) }
+    var isGenerating by remember { mutableStateOf(false) }
+
     val styles = listOf(
         Triple("Sinematik", "🎬", "Film kalitesinde"),
         Triple("Anime", "✨", "Anime dünyası"),
         Triple("3D", "🧊", "3 boyutlu animasyon"),
         Triple("Gerçekçi", "📷", "Gerçek görüntü")
     )
-    val durations = listOf("10 saniye", "15 saniye", "30 saniye", "60 saniye")
 
     Column(
-        modifier = Modifier.fillMaxSize().background(Bg)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Bg)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier.size(48.dp).background(Accent, RoundedCornerShape(14.dp)),
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(Accent, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
-            ) { Text("▶", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold) }
+            ) {
+                Text("▶", color = Color.White, fontSize = 23.sp)
+            }
+
             Spacer(Modifier.width(12.dp))
+
             Column(modifier = Modifier.weight(1f)) {
-                Text("PROMPT VIDEO", color = White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
-                Text("AI SHORTS STUDIO", color = Muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                Text(
+                    "PROMPT VIDEO",
+                    color = White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    "AI SHORTS STUDIO",
+                    color = Muted,
+                    fontSize = 11.sp
+                )
             }
-            Surface(color = Color(0xFF183B2D), shape = RoundedCornerShape(50)) {
-                Text("9:16 Dikey", color = Color(0xFF86EFAC), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+
+            Surface(
+                color = Color(0xFF183B2D),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    "9:16 Dikey",
+                    color = Color(0xFF86EFAC),
+                    modifier = Modifier.padding(12.dp),
+                    fontSize = 11.sp
+                )
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Ne videosu oluşturmak istiyorsun?", color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            OutlinedTextField(
-                value = prompt,
-                onValueChange = { prompt = it },
-                modifier = Modifier.fillMaxWidth().height(156.dp),
-                placeholder = { Text("Hayalindeki videoyu anlat...", color = Muted) },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Panel, unfocusedContainerColor = Panel,
-                    focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF343B49),
-                    focusedTextColor = White, unfocusedTextColor = White,
-                    cursorColor = Accent
-                ),
-                shape = RoundedCornerShape(16.dp)
+        Text(
+            "Ne videosu oluşturmak istiyorsun?",
+            color = White,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        OutlinedTextField(
+            value = prompt,
+            onValueChange = { prompt = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(150.dp),
+            label = { Text("Video açıklaması") },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Panel,
+                unfocusedContainerColor = Panel,
+                focusedBorderColor = Accent,
+                focusedTextColor = White,
+                unfocusedTextColor = White
+            ),
+            shape = RoundedCornerShape(16.dp)
+        )
+
+        Text(
+            "API anahtarı",
+            color = White,
+            fontWeight = FontWeight.Bold
+        )
+
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Render API anahtarını gir") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Panel,
+                unfocusedContainerColor = Panel,
+                focusedBorderColor = Accent,
+                focusedTextColor = White,
+                unfocusedTextColor = White
             )
-            Text("Sadece yaz, gerisini AI yapsın.  •  ${prompt.length} karakter", color = Muted, fontSize = 11.sp)
-        }
+        )
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Video stilini seç", color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            styles.chunked(2).forEach { rowStyles ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowStyles.forEach { (name, emoji, description) ->
-                        val selected = selectedStyle == name
-                        Card(
-                            modifier = Modifier.weight(1f).clickable { selectedStyle = name },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = if (selected) Color(0xFF3B2A20) else Panel),
-                            border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) Accent else Color(0xFF343B49))
+        Text(
+            "Anahtar yalnızca bu oturumda kullanılır; uygulama içine kaydedilmez.",
+            color = Muted,
+            fontSize = 11.sp
+        )
+
+        Text(
+            "Video stilini seç",
+            color = White,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        styles.chunked(2).forEach { rowStyles ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowStyles.forEach { (name, emoji, description) ->
+                    val selected = selectedStyle == name
+
+                    Card(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                if (!isGenerating) selectedStyle = name
+                            },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selected)
+                                Color(0xFF3B2A20) else Panel
+                        ),
+                        border = BorderStroke(
+                            if (selected) 2.dp else 1.dp,
+                            if (selected) Accent else Color(0xFF343B49)
+                        ),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(emoji, fontSize = 25.sp)
-                                    Spacer(Modifier.weight(1f))
-                                    if (selected) Text("✓", color = Accent, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                }
-                                Text(name, color = White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(description, color = Muted, fontSize = 11.sp)
+                            Text(emoji, fontSize = 25.sp)
+                            Text(
+                                name,
+                                color = White,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                description,
+                                color = Muted,
+                                fontSize = 11.sp
+                            )
+                            if (selected) {
+                                Text("✓ Seçildi", color = Accent)
                             }
                         }
                     }
-                    if (rowStyles.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Video süresi", color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                durations.forEach { duration ->
-                    val selected = selectedDuration == duration
-                    Surface(
-                        modifier = Modifier.weight(1f).clickable { selectedDuration = duration },
-                        color = if (selected) Accent else Panel,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, if (selected) Accent else Color(0xFF343B49))
-                    ) {
-                        Text(duration.substringBefore(" ") + " sn", color = White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 12.dp, horizontal = 2.dp))
-                    }
+        Text(
+            "Video süresi",
+            color = White,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf(10, 15).forEach { duration ->
+                val selected = selectedDuration == duration
+
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            if (!isGenerating) selectedDuration = duration
+                        },
+                    color = if (selected) Accent else Panel,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) Accent else Color(0xFF343B49)
+                    )
+                ) {
+                    Text(
+                        "$duration saniye",
+                        color = White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(14.dp)
+                    )
                 }
             }
         }
 
-        Surface(color = Color(0xFF202A38), shape = RoundedCornerShape(14.dp)) {
-            Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Surface(
+            color = Color(0xFF202A38),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Çıktı formatı", color = White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Text("YouTube Shorts • Instagram Reels • TikTok", color = Muted, fontSize = 10.sp)
+                    Text("Çıktı formatı", color = White)
+                    Text(
+                        "YouTube Shorts • Reels • TikTok",
+                        color = Muted,
+                        fontSize = 11.sp
+                    )
                 }
-                Text("9:16", color = Color(0xFF86EFAC), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(
+                    "9:16",
+                    color = Color(0xFF86EFAC),
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
         Button(
-            onClick = { onCreateVideo(prompt, selectedStyle, selectedDuration) },
-            enabled = prompt.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().height(58.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Accent, disabledContainerColor = Color(0xFF68402A))
+            onClick = {
+                videoUrl = null
+
+                onCreateVideo(
+                    prompt,
+                    selectedStyle,
+                    selectedDuration,
+                    apiKey
+                ) { message, url, loading ->
+                    statusText = message
+                    videoUrl = url
+                    isGenerating = loading
+                }
+            },
+            enabled = !isGenerating &&
+                prompt.isNotBlank() &&
+                apiKey.isNotBlank(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Accent
+            ),
+            shape = RoundedCornerShape(16.dp)
         ) {
-            Text("▶   Video Oluştur", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (isGenerating) "Video hazırlanıyor..." else "▶ Video Oluştur",
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
-        Text("PROMPT VIDEO  •  İlk sürüm 0.1.0", color = Muted, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(10.dp))
+
+        if (statusText.isNotBlank()) {
+            Text(
+                statusText,
+                color = if (videoUrl != null)
+                    Color(0xFF86EFAC) else White,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        if (videoUrl != null) {
+            Button(
+                onClick = {
+                    onPlayVideo(videoUrl!!)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF18864B)
+                )
+            ) {
+                Text("▶ Videoyu Oynat")
+            }
+        }
+
+        Text(
+            "PROMPT VIDEO • 0.2.0",
+            color = Muted,
+            fontSize = 10.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
